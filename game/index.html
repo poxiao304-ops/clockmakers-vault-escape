@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Clockmaker's Vault — Escape Room</title>
+<style>
+  * { box-sizing: border-box; margin: 0; font-family: Georgia, 'Times New Roman', serif; }
+  body { background: #14100c; color: #f3e5c8; overflow: hidden; }
+  /* The stage is designed at 1280x720 and scaled to fit any window,
+     so a small window or a phone never crops the room. */
+  #stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px;
+           transform-origin: center center;
+           background: radial-gradient(ellipse at 50% 30%, #4a3520, #1c130b 75%);
+           box-shadow: 0 0 60px #000; }
+  header { height: 56px; display: flex; align-items: center; gap: 18px; padding: 0 20px;
+           background: rgba(0,0,0,.45); border-bottom: 2px solid #b08a3e; }
+  h1 { font-size: 24px; letter-spacing: 2px; color: #ffd98a; }
+  #roomName { font-size: 17px; font-style: italic; color: #e8cf9e; }
+  #timer { font-size: 22px; color: #ff9d7a; font-family: monospace; }
+  button { background: #6b4a1f; color: #ffe9bb; border: 1px solid #d9a84e; border-radius: 8px;
+           padding: 7px 14px; cursor: pointer; font-size: 15px; }
+  button:hover { background: #8a6128; }
+  #room { position: absolute; left: 0; right: 0; top: 56px; bottom: 92px; }
+  .wall { position: absolute; inset: 0;
+          background: linear-gradient(#5a4128 0 62%, #2e1f12 62% 63%, #3d2a17 63%);
+          box-shadow: inset 0 0 140px #000; }
+  .hot { position: absolute; cursor: pointer; text-align: center; transition: filter .15s; }
+  .hot:hover { filter: brightness(1.25) drop-shadow(0 0 10px #ffd98a); }
+  .lbl { position: absolute; bottom: -22px; left: 50%; transform: translateX(-50%);
+         font-size: 13px; color: #ffe9bb; text-shadow: 0 1px 3px #000; white-space: nowrap; }
+  #inv { position: absolute; left: 0; right: 0; bottom: 0; height: 92px;
+         background: rgba(0,0,0,.55); border-top: 2px solid #b08a3e;
+         display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
+  #slots { display: flex; gap: 10px; }
+  .slot { width: 64px; height: 64px; border: 2px dashed #8a6a35; border-radius: 10px;
+          display: flex; flex-direction: column; align-items: center; justify-content: center;
+          font-size: 28px; background: #241a0f; }
+  .slot small { font-size: 10px; }
+  #msg { flex: 1; font-size: 17px; line-height: 1.35; color: #fff3d6; }
+  .modal { position: absolute; inset: 0; background: rgba(0,0,0,.72);
+           display: none; align-items: center; justify-content: center; z-index: 9; }
+  .card { background: #2b1e10; border: 2px solid #d9a84e; border-radius: 16px;
+          padding: 28px; width: 520px; text-align: center; box-shadow: 0 20px 60px #000; }
+  .card h2 { color: #ffd98a; margin-bottom: 12px; }
+  .card p { line-height: 1.5; margin-bottom: 14px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 70px); gap: 8px;
+         justify-content: center; margin: 12px; }
+  .pad button { font-size: 22px; padding: 12px; }
+  #code { font-size: 34px; letter-spacing: 12px; font-family: monospace;
+          color: #8effc1; min-height: 44px; }
+  .dial { display: flex; gap: 16px; justify-content: center; font-size: 40px; margin: 14px; }
+  .dial div { text-align: center; }
+  .dial button { display: block; margin: 4px auto; padding: 2px 14px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <header>
+    <h1>🕰 THE CLOCKMAKER'S VAULT</h1>
+    <span id="roomName">Room 1 · The Study</span>
+    <span style="flex:1"></span>
+    <span id="timer">15:00</span>
+    <button onclick="hint()">💡 Hint (<span id="hints">3</span>)</button>
+    <button onclick="restart()">↻ Restart</button>
+  </header>
+  <div id="room"><div class="wall" id="wall"></div></div>
+  <div id="inv">
+    <b>🎒</b>
+    <div id="slots"></div>
+    <div id="msg">You wake in the clockmaker's study. The vault door is sealed. Escape in 15 minutes!</div>
+  </div>
+  <div class="modal" id="modal"><div class="card" id="card"></div></div>
+</div>
+
+<script>
+'use strict';
+// The Clockmaker's Vault: a three-room escape room in one file.
+// Study -> Workshop -> Vault. Every lock is clued inside its room.
+// Items are used automatically: click a target while carrying the right
+// item and it just works, no select-then-click step anywhere.
+
+const $ = id => document.getElementById(id);
+const ICON = {
+  'Brass Key': '🗝️', 'Screwdriver': '🪛', 'Fuse': '🔌', 'Oil Can': '🛢️',
+  'Gear': '⚙️', 'Note': '📜', 'Gem': '💎', 'Crank': '🔩',
+};
+const ROOM_NAMES = ['', 'Room 1 · The Study', 'Room 2 · The Workshop', 'Room 3 · The Vault'];
+const START_TIME = 900; // 15 minutes
+
+let S;        // game state
+let ticking;  // interval id, cleared on win and on time-up
+
+function restart() {
+  S = { room: 1, inv: [], time: START_TIME, hints: 3, flags: {}, code: '', dials: [0, 0, 0], over: false };
+  $('hints').textContent = S.hints;
+  drawTimer();
+  render();
+  msg("You wake in the clockmaker's study. The vault door is sealed. Escape in 15 minutes!");
+  clearInterval(ticking);
+  ticking = setInterval(tick, 1000);
+}
+
+function tick() {
+  if (S.over) return;
+  S.time--;
+  drawTimer();
+  if (S.time <= 0) {
+    S.over = true;
+    clearInterval(ticking);
+    show('⏰ TIME UP',
+      'The vault seals forever, and the clocks stop with you inside…<br><br>' +
+      '<button onclick="closeM();restart()">Try Again</button>');
+  }
+}
+
+function drawTimer() {
+  $('timer').textContent = Math.floor(S.time / 60) + ':' + String(S.time % 60).padStart(2, '0');
+}
+
+function msg(t) { $('msg').textContent = t; }
+function has(item) { return S.inv.includes(item); }
+
+function give(item) {
+  if (!has(item)) {
+    S.inv.push(item);
+    msg('Picked up: ' + ICON[item] + ' ' + item);
+  }
+  renderInv();
+}
+
+function renderInv() {
+  $('slots').innerHTML = S.inv.length
+    ? S.inv.map(i => `<div class="slot" title="${i}">${ICON[i]}<small>${i}</small></div>`).join('')
+    : '<span style="opacity:.6">empty</span>';
+}
+
+function hot(x, y, w, h, emoji, label, fn, fs = 90) {
+  return `<div class="hot" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;font-size:${fs}px" onclick="${fn}">${emoji}<div class="lbl">${label}</div></div>`;
+}
+
+function render() {
+  $('roomName').textContent = ROOM_NAMES[S.room];
+  let h = '';
+  if (S.room === 1) {
+    h += hot(90, 60, 220, 240, '🖼️', 'Painting', 'painting()', 170);
+    h += hot(420, 40, 240, 240, '🕰️', 'Grandfather Clock', 'clock()', 190);
+    h += hot(780, 90, 200, 200, '📚', 'Bookshelf', 'shelf()', 150);
+    h += hot(1020, 70, 190, 330, '🚪', 'Locked Door', 'door1()', 210);
+    h += hot(330, 330, 300, 150, '🪑', 'Desk', 'desk()', 120);
+    h += hot(700, 350, 240, 130, '🧰', 'Toolbox', 'toolbox()', 110);
+    if (!S.flags.rug) h += hot(120, 400, 260, 90, '🟫', 'Rug', 'rug()', 70);
+  }
+  if (S.room === 2) {
+    h += hot(80, 70, 230, 230, '🔌', 'Fuse Box', 'fusebox()', 160);
+    h += hot(400, 50, 260, 240, '⚙️', 'Gear Machine', 'machine()', 190);
+    h += hot(760, 80, 210, 210, '🧪', 'Workbench', 'bench()', 150);
+    h += hot(1030, 70, 190, 330, '🚪', 'Vault Door', 'door2()', 210);
+    h += hot(300, 350, 260, 140, '🗄️', 'Cabinet', 'cabinet()', 120);
+    h += hot(700, 360, 220, 120, '🛢️', 'Oil Drum', 'drum()', 110);
+  }
+  if (S.room === 3) {
+    h += hot(430, 30, 420, 360, '🔐', 'The Great Vault', 'vault()', 300);
+    h += hot(110, 110, 200, 200, '💎', 'Gem Pedestal', 'pedestal()', 150);
+    h += hot(980, 110, 200, 200, '🕯️', 'Candles', 'candles()', 150);
+    h += hot(180, 370, 240, 120, '📦', 'Crate', 'crate()', 110);
+    h += hot(880, 370, 240, 120, '🧲', 'Magnet', 'magnet()', 110);
+  }
+  $('wall').innerHTML = h;
+  renderInv();
+}
+
+// ---- Room 1: The Study ----
+function painting() {
+  if (!S.flags.note) {
+    S.flags.note = 1;
+    give('Note');
+    show('Behind the Painting',
+      'A note in shaky handwriting:<br>' +
+      '<b>"The clock stopped at the hour the shop was founded: 18 — 47. Time is the first key."</b>');
+  } else {
+    msg('A portrait of the clockmaker. His eyes follow you.');
+  }
+}
+
+function clock() {
+  S.code = '';
+  show('Grandfather Clock',
+    'The hands are frozen. A 4-digit keypad hides in the pendulum case.' +
+    '<div id="code">____</div><div class="pad">' +
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 'C', 0, '⏎']
+      .map(k => `<button onclick="press('${k}')">${k}</button>`).join('') +
+    '</div>');
+}
+
+function press(k) {
+  if (k === 'C') {
+    S.code = '';
+  } else if (k === '⏎') {
+    if (S.code === '1847') {
+      S.flags.clock = 1;
+      closeM();
+      give('Brass Key');
+      msg('CLUNK! A compartment opens — a Brass Key!');
+    } else {
+      S.code = '';
+      msg('Wrong code. The clock ticks mockingly.');
+    }
+  } else if (S.code.length < 4) {
+    S.code += k;
+  }
+  const el = $('code');
+  if (el) el.textContent = (S.code + '____').slice(0, 4);
+}
+
+function shelf() { msg('Clockmaking manuals. One spine reads: "Oil before force, always."'); }
+
+function desk() {
+  if (!S.flags.desk) { S.flags.desk = 1; give('Screwdriver'); }
+  else msg('Empty drawers and pencil shavings.');
+}
+
+function toolbox() {
+  if (S.flags.tool) return msg('Empty toolbox.');
+  if (has('Screwdriver')) {           // auto-use: carrying it is enough
+    S.flags.tool = 1;
+    give('Fuse');
+    msg('The screwdriver turns — inside the toolbox: a Fuse!');
+  } else {
+    msg('Screwed shut. Something flat and metal could open it.');
+  }
+}
+
+function rug() {
+  S.flags.rug = 1;
+  msg('Under the rug: scratched into the floor — "1847". A year?');
+  render();
+}
+
+function door1() {
+  if (has('Brass Key')) {
+    S.room = 2;
+    render();
+    msg('The Brass Key turns! Room 2: the Workshop. Machinery hums in the dark.');
+  } else {
+    msg('Locked. A brass keyhole gleams.');
+  }
+}
+
+// ---- Room 2: The Workshop ----
+function fusebox() {
+  if (S.flags.power) return msg('Power restored.');
+  if (has('Fuse')) {
+    S.flags.power = 1;
+    msg('Fuse installed — LIGHTS ON! The gear machine whirs to life.');
+    render();
+  } else {
+    msg('A fuse is missing. The room runs on emergency light.');
+  }
+}
+
+function machine() {
+  if (!S.flags.power) return msg('Dead. No power.');
+  if (!S.flags.oiled) {
+    if (has('Oil Can')) {              // auto-use the oil can
+      S.flags.oiled = 1;
+      return msg('You oil the rusted gears. They turn smoothly now — but a gear is missing.');
+    }
+    return msg('Gears screech, rusted solid. Oil before force, always.');
+  }
+  if (!has('Gear')) return msg('A gear is missing from the train.');
+  if (!S.flags.machine) {
+    S.flags.machine = 1;
+    give('Crank');
+    msg('The machine stamps out a Crank!');
+  } else {
+    msg('The machine idles happily.');
+  }
+}
+
+function bench() {
+  if (!S.flags.bench) {
+    S.flags.bench = 1;
+    show('Workbench',
+      'Etched into the wood:<br>' +
+      '<b>"Vault dials: moon 🌙 = 7 · star ⭐ = 3 · sun ☀️ = 9"</b>');
+  } else {
+    msg('Etched: moon=7, star=3, sun=9.');
+  }
+}
+
+function cabinet() {
+  if (!S.flags.cab) { S.flags.cab = 1; give('Gear'); }
+  else msg('Spare springs and screws.');
+}
+
+function drum() {
+  if (!has('Oil Can')) give('Oil Can');
+  else msg('A drum of machine oil. Your can is full.');
+}
+
+function door2() {
+  if (has('Crank')) {
+    S.room = 3;
+    render();
+    msg('Crank turns, bolts retract — Room 3: The Vault!');
+  } else {
+    msg('A crank socket, no handle. Something must manufacture one.');
+  }
+}
+
+// ---- Room 3: The Vault ----
+function pedestal() { msg('An empty pedestal. A gem-shaped hollow waits.'); }
+function candles() { msg('Candlelight reveals scratches: "Greed locks, patience opens."'); }
+
+function crate() {
+  if (!S.flags.crate) { S.flags.crate = 1; give('Gem'); }
+  else msg('Packing straw.');
+}
+
+function magnet() { msg('A horseshoe magnet. It tugs at your screwdriver.'); }
+
+function vault() {
+  show('The Great Vault',
+    'Three dials: 🌙 ⭐ ☀️<div class="dial">' +
+    S.dials.map((d, i) =>
+      `<div><button onclick="dial(${i},1)">▲</button>${d}<button onclick="dial(${i},-1)">▼</button></div>`
+    ).join('') +
+    '</div><button onclick="tryVault()">Turn the wheel</button>');
+}
+
+function dial(i, d) {
+  S.dials[i] = (S.dials[i] + d + 10) % 10;
+  vault();
+}
+
+function tryVault() {
+  if (S.dials.join('') !== '739') return msg('The wheel refuses. Wrong combination.');
+  if (has('Gem')) return win();
+  closeM();
+  msg('The vault cracks open… but a gem-shaped lock inside still holds. Find the Gem!');
+}
+
+function win() {
+  S.over = true;
+  clearInterval(ticking);              // stop the clock: no TIME UP over the win screen
+  const used = START_TIME - S.time;
+  const rating = used <= 300 ? '⭐⭐⭐ Master Clockmaker'
+               : used <= 600 ? '⭐⭐ Journeyman of Time'
+               : '⭐ Escaped, just in time';
+  show('🎉 YOU ESCAPED!',
+    `The vault swings open to dawn light. You escaped in <b>${Math.floor(used / 60)}:${String(used % 60).padStart(2, '0')}</b> ` +
+    `with ${S.hints} hint${S.hints === 1 ? '' : 's'} to spare.<br><br>${rating}<br><br>` +
+    '<button onclick="closeM();restart()">Play Again</button>');
+}
+
+// ---- shared bits ----
+function show(title, body) {
+  $('card').innerHTML = `<h2>${title}</h2><p>${body}</p><button onclick="closeM()">Close</button>`;
+  $('modal').style.display = 'flex';
+}
+function closeM() { $('modal').style.display = 'none'; }
+
+function hint() {
+  if (S.hints <= 0) return msg('No hints left!');
+  const H = S.room === 1
+    ? ['Check behind the painting.', 'The clock keypad wants a year: 1847.',
+       'Screwdriver opens the toolbox; the brass key opens the door.']
+    : S.room === 2
+    ? ['Fuse box first — power everything.', 'Oil the machine, add the Gear from the cabinet.',
+       'The machine makes a Crank for the vault door.']
+    : ['Workbench etchings from Room 2: moon, star, sun.', 'Dials: 7 – 3 – 9.',
+       'You also need the Gem from the crate.'];
+  S.hints--;
+  $('hints').textContent = S.hints;
+  msg('💡 ' + H[2 - S.hints]);
+}
+
+// Fit the 1280x720 stage into whatever window it is opened in.
+function fitStage() {
+  const scale = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+  $('stage').style.transform = `translate(-50%, -50%) scale(${scale})`;
+}
+window.addEventListener('resize', fitStage);
+fitStage();
+restart();
+
+// Screenshot poses: #clock, #room2, #room3 jump straight to a scene.
+if (location.hash === '#clock') { painting(); closeM(); desk(); clock(); press('1'); press('8'); }
+if (location.hash === '#room2') {
+  S.inv = ['Brass Key', 'Screwdriver', 'Fuse'];
+  S.flags.power = 1; S.room = 2; render();
+  msg('Fuse installed — LIGHTS ON! The gear machine whirs to life.');
+}
+if (location.hash === '#room3') {
+  S.inv = ['Brass Key', 'Gear', 'Gem', 'Crank'];
+  S.room = 3; render(); vault();
+}
+</script>
+</body>
+</html>
